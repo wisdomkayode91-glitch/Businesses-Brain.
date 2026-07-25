@@ -50,7 +50,7 @@ setInterval(() => {
   exampleRotationIndex = (exampleRotationIndex + 2) % CROSS_ARCHETYPE_EXAMPLES.length;
   renderExamplePair(exampleRotationIndex);
   renderPreviewInsight(exampleRotationIndex);
-}, 7500);
+}, 12000);
 
 
 function showScreen(id) {
