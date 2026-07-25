@@ -331,7 +331,7 @@ async function loadBriefing() {
         .eq('business_id', CURRENT_BUSINESS_ID).is('deleted_at', null).gte('created_at', since.toISOString()),
       supabaseClient.from('ledger_entries').select('amount_owed, direction')
         .eq('business_id', CURRENT_BUSINESS_ID).eq('status', 'current').is('deleted_at', null),
-      supabaseClient.from('items').select('name, stock_quantity, unit_price, cost_price')
+      supabaseClient.from('items').select('name, stock_quantity, unit_price, cost_price, last_restock_value, last_restock_quantity')
         .eq('business_id', CURRENT_BUSINESS_ID).eq('tracks_inventory', true).lte('stock_quantity', 5)
     ]);
 
@@ -367,11 +367,16 @@ async function loadBriefing() {
     if (lowStockItems.length > 0) {
       const parts = lowStockItems.map(i => {
         const price = Number(i.unit_price) || Number(i.cost_price) || 0;
-        const value = Number(i.stock_quantity) * price;
-        const valueText = price > 0 ? `, worth about ₦${value.toLocaleString('en-NG')}` : '';
+        const currentValue = Number(i.stock_quantity) * price;
+
+        if (Number(i.last_restock_value) > 0) {
+          const percentLeft = Math.max(0, Math.round((currentValue / Number(i.last_restock_value)) * 100));
+          return `${i.name} is down to about ${percentLeft}% of your last restock (₦${currentValue.toLocaleString('en-NG')} of ₦${Number(i.last_restock_value).toLocaleString('en-NG')} remaining)`;
+        }
+        const valueText = price > 0 ? `, worth about ₦${currentValue.toLocaleString('en-NG')}` : '';
         return `${i.name} (${i.stock_quantity} left${valueText})`;
       });
-      html += line(`Running low on stock: <strong>${parts.join(', ')}</strong>. Consider restocking soon.`, 'critical');
+      html += line(`<strong>${parts.join('. ')}.</strong> Consider restocking soon.`, 'critical');
     }
     body.innerHTML = html || line("Nothing new to report right now — your book is up to date.");
 
@@ -390,7 +395,7 @@ async function loadStockList() {
 
   try {
     const { data, error } = await supabaseClient
-      .from('items').select('name, stock_quantity')
+      .from('items').select('id, name, stock_quantity')
       .eq('business_id', CURRENT_BUSINESS_ID).eq('tracks_inventory', true).order('name', { ascending: true });
     if (error) throw error;
 
@@ -403,7 +408,9 @@ async function loadStockList() {
     data.forEach(item => {
       const qty = Number(item.stock_quantity) || 0;
       const tr = document.createElement('tr');
+      tr.style.cursor = 'pointer';
       tr.innerHTML = `<td>${item.name}</td><td class="${qty <= LOW_STOCK_THRESHOLD ? 'stock-low' : ''}">${qty}${qty <= LOW_STOCK_THRESHOLD ? ' ⚠' : ''}</td>`;
+      tr.addEventListener('click', () => openStockEditModal(item));
       tbody.appendChild(tr);
     });
   } catch (err) {
@@ -411,6 +418,42 @@ async function loadStockList() {
     tbody.innerHTML = '<tr><td colspan="2" class="empty-state">Could not load stock.</td></tr>';
   }
 }
+
+// ── Stock correction modal ────────────────────────────────
+let selectedStockItem = null;
+const stockEditModalBackdrop = document.getElementById('stockEditModalBackdrop');
+const stockEditNameInput = document.getElementById('stockEditNameInput');
+const stockEditQtyInput = document.getElementById('stockEditQtyInput');
+const saveStockEditBtn = document.getElementById('saveStockEditBtn');
+const cancelStockEditBtn = document.getElementById('cancelStockEditBtn');
+
+function openStockEditModal(item) {
+  selectedStockItem = item;
+  stockEditNameInput.value = item.name;
+  stockEditQtyInput.value = item.stock_quantity;
+  stockEditModalBackdrop.classList.remove('hidden');
+}
+cancelStockEditBtn.addEventListener('click', () => stockEditModalBackdrop.classList.add('hidden'));
+stockEditModalBackdrop.addEventListener('click', (e) => { if (e.target === stockEditModalBackdrop) stockEditModalBackdrop.classList.add('hidden'); });
+
+saveStockEditBtn.addEventListener('click', async () => {
+  if (!selectedStockItem) return;
+  const newName = stockEditNameInput.value.trim();
+  const newQty = Number(stockEditQtyInput.value);
+  if (!newName) { alert('Item name cannot be empty.'); return; }
+
+  try {
+    await supabaseClient.from('items')
+      .update({ name: newName, stock_quantity: newQty })
+      .eq('id', selectedStockItem.id);
+    stockEditModalBackdrop.classList.add('hidden');
+    loadStockList();
+  } catch (err) {
+    console.error(err);
+    alert('Could not save correction — check your connection.');
+  }
+});
+
 
 // ── My Book list ──────────────────────────────────────────
 let selectedEntry = null;
@@ -642,34 +685,36 @@ paymentMethod.addEventListener('change', () => {
   customerName.required = isCredit;
 });
 
-// ── Duplicate-item guard — the first real piece of the Unit Engine ──
-// Before creating a brand-new item, check if something very similar already
-// exists (same first word — "Beans", "Beans 20kg", "Beans Congo" all start
-// with "Beans"). If so, ask once instead of silently fragmenting stock.
+// ── Item matching — the system now decides on its own, no dialogs ──
+// Rule: if exactly one existing item's name is a whole-word match for the
+// start of the new name (e.g. "Rice" matches the start of "Rice 20 congo"),
+// treat it as the same product automatically. If there's more than one
+// possible match, or none, create a new item — never interrupt with a question.
 async function findOrCreateItem(rawName, priceField, priceValue) {
   const name = rawName.trim();
-  const firstWord = name.split(' ')[0];
 
-  // 1. Exact match — no question needed, definitely the same item
+  // 1. Exact match — definitely the same item
   let { data: exact } = await supabaseClient
     .from('items').select('id').eq('business_id', CURRENT_BUSINESS_ID).eq('name', name).maybeSingle();
   if (exact?.id) return exact.id;
 
-  // 2. Similar existing items (share the first word) — ask once
-  const { data: similar } = await supabaseClient
-    .from('items').select('id, name')
-    .eq('business_id', CURRENT_BUSINESS_ID)
-    .ilike('name', `${firstWord}%`);
+  // 2. Auto-merge: does the new name simply start with an existing item's
+  // full name, followed by a space or nothing else? ("Rice" → "Rice 20 congo")
+  const { data: candidates } = await supabaseClient
+    .from('items').select('id, name').eq('business_id', CURRENT_BUSINESS_ID);
 
-  if (similar && similar.length > 0) {
-    const existingNames = similar.map(i => i.name).join('", "');
-    const useExisting = confirm(
-      `You already have "${existingNames}" recorded.\n\nIs "${name}" the same item?\n\nOK = Yes, use the existing one\nCancel = No, this is genuinely different`
-    );
-    if (useExisting) return similar[0].id;
+  const matches = (candidates || []).filter(item => {
+    const itemNameLower = item.name.trim().toLowerCase();
+    const newNameLower = name.toLowerCase();
+    return newNameLower === itemNameLower ||
+           newNameLower.startsWith(itemNameLower + ' ');
+  });
+
+  if (matches.length === 1) {
+    return matches[0].id; // confident, silent merge
   }
 
-  // 3. Genuinely new item
+  // 3. No confident match — create a genuinely new item, no question asked
   const insertData = { business_id: CURRENT_BUSINESS_ID, name, stock_quantity: 0 };
   insertData[priceField] = priceValue || 0;
   const { data: newItem, error } = await supabaseClient
@@ -803,6 +848,9 @@ purchaseForm.addEventListener('submit', async (e) => {
       business_id: CURRENT_BUSINESS_ID, item_id: itemId, type: 'restock', quantity: qty, reason: 'Stock purchased'
     });
     await adjustStock(itemId, qty);
+    await supabaseClient.from('items')
+      .update({ last_restock_value: total, last_restock_quantity: qty })
+      .eq('id', itemId);
 
     const linkedToNote = isOwed ? `${purchaseItemName.value} — owed to ${supplierName.value}` : purchaseItemName.value;
 
