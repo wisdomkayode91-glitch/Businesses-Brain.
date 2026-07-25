@@ -630,6 +630,42 @@ paymentMethod.addEventListener('change', () => {
   customerName.required = isCredit;
 });
 
+// ── Duplicate-item guard — the first real piece of the Unit Engine ──
+// Before creating a brand-new item, check if something very similar already
+// exists (same first word — "Beans", "Beans 20kg", "Beans Congo" all start
+// with "Beans"). If so, ask once instead of silently fragmenting stock.
+async function findOrCreateItem(rawName, priceField, priceValue) {
+  const name = rawName.trim();
+  const firstWord = name.split(' ')[0];
+
+  // 1. Exact match — no question needed, definitely the same item
+  let { data: exact } = await supabaseClient
+    .from('items').select('id').eq('business_id', CURRENT_BUSINESS_ID).eq('name', name).maybeSingle();
+  if (exact?.id) return exact.id;
+
+  // 2. Similar existing items (share the first word) — ask once
+  const { data: similar } = await supabaseClient
+    .from('items').select('id, name')
+    .eq('business_id', CURRENT_BUSINESS_ID)
+    .ilike('name', `${firstWord}%`);
+
+  if (similar && similar.length > 0) {
+    const existingNames = similar.map(i => i.name).join('", "');
+    const useExisting = confirm(
+      `You already have "${existingNames}" recorded.\n\nIs "${name}" the same item?\n\nOK = Yes, use the existing one\nCancel = No, this is genuinely different`
+    );
+    if (useExisting) return similar[0].id;
+  }
+
+  // 3. Genuinely new item
+  const insertData = { business_id: CURRENT_BUSINESS_ID, name, stock_quantity: 0 };
+  insertData[priceField] = priceValue || 0;
+  const { data: newItem, error } = await supabaseClient
+    .from('items').insert(insertData).select('id').single();
+  if (error) throw error;
+  return newItem.id;
+}
+
 async function adjustStock(itemId, delta) {
   const { data: item, error } = await supabaseClient.from('items').select('stock_quantity').eq('id', itemId).single();
   if (error) throw error;
@@ -657,15 +693,7 @@ form.addEventListener('submit', async (e) => {
   const isCredit = paymentMethod.value === 'credit';
 
   try {
-    let { data: existingItem } = await supabaseClient
-      .from('items').select('id').eq('business_id', CURRENT_BUSINESS_ID).eq('name', itemName.value).maybeSingle();
-    let itemId = existingItem?.id;
-    if (!itemId) {
-      const { data: newItem, error } = await supabaseClient.from('items')
-        .insert({ business_id: CURRENT_BUSINESS_ID, name: itemName.value, unit_price: price, stock_quantity: 0 }).select('id').single();
-      if (error) throw error;
-      itemId = newItem.id;
-    }
+    const itemId = await findOrCreateItem(itemName.value, 'unit_price', price);
 
     let customerId = null;
     if (isCredit) {
@@ -757,15 +785,7 @@ purchaseForm.addEventListener('submit', async (e) => {
   const isOwed = purchasePaymentStatus.value === 'owed';
 
   try {
-    let { data: existingItem } = await supabaseClient
-      .from('items').select('id').eq('business_id', CURRENT_BUSINESS_ID).eq('name', purchaseItemName.value).maybeSingle();
-    let itemId = existingItem?.id;
-    if (!itemId) {
-      const { data: newItem, error } = await supabaseClient.from('items')
-        .insert({ business_id: CURRENT_BUSINESS_ID, name: purchaseItemName.value, cost_price: cost, stock_quantity: 0 }).select('id').single();
-      if (error) throw error;
-      itemId = newItem.id;
-    }
+    const itemId = await findOrCreateItem(purchaseItemName.value, 'cost_price', cost);
 
     await supabaseClient.from('inventory_movements').insert({
       business_id: CURRENT_BUSINESS_ID, item_id: itemId, type: 'restock', quantity: qty, reason: 'Stock purchased'
