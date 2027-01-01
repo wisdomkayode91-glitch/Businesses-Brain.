@@ -7,8 +7,8 @@ function load(clip) {
   main.src = fileUrl(clip.path) + "#t=0.5";
   main.muted = true;
   $("vtitle").textContent = clip.title;
-  $("vtag").textContent = clip.sound ? "Full sound design" : "Captions only";
-  sound.hidden = !clip.sound;
+  $("vtag").textContent = clip.sound ? "Full sound design" : "Clean captioned edit";
+  sound.hidden = false;
   sound.textContent = "▶ Tap to watch with sound";
   [...$("list").children].forEach((b, i) => b.classList.toggle("on", clips[i] === clip));
 }
