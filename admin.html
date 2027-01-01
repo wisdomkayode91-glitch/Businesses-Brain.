@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Admin | Trellistone Studio</title>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<header><a class="logo" href="index.html">TRELLISTONE <span>STUDIO</span></a><a class="btn" href="index.html">View site</a></header>
+<main class="admin">
+<h2>Manage your work</h2>
+<p id="status" class="note" role="status"></p>
+
+<form id="login" hidden>
+  <label for="email">Email</label>
+  <input id="email" type="email" autocomplete="username" required>
+  <label for="password">Password</label>
+  <input id="password" type="password" autocomplete="current-password" required>
+  <button type="submit">Log in</button>
+</form>
+
+<div id="panel" hidden>
+  <h3>Add a video</h3>
+  <label for="title">Title</label>
+  <input id="title" type="text" placeholder="e.g. Followers are not buyers">
+  <label for="video">Video file (up to 50 MB)</label>
+  <input id="video" type="file" accept="video/*">
+  <label><input id="withSound" type="checkbox">This video has full sound design</label>
+  <button type="button" id="addVideo">Upload video</button>
+
+  <h3>Add carousel slides</h3>
+  <label for="slides">Choose all the slides together (1.png, 2.png, 3.png…)</label>
+  <input id="slides" type="file" accept="image/*" multiple>
+  <button type="button" id="addSlides">Upload slides</button>
+
+  <h3>On your site now</h3>
+  <div id="items"></div>
+</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script src="admin.js"></script>
+</body></html>
